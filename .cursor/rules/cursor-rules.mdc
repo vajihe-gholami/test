@@ -1,0 +1,24 @@
+---
+alwaysApply: false
+---
+# Cursor Rules for Local Hybrid RAG
+
+- **Architecture**: Use FastAPI for the backend and Streamlit for the frontend.
+- **AI Stack**: Use LlamaIndex as the primary framework. 
+- **Local Only**: All LLM calls must go through `Ollama` (http://localhost:11434). Never use `openai` libraries.
+- **Typing**: Use Pydantic models for all API requests/responses and Python type hints.
+- **Error Handling**: Use the "Try-Except-Log" pattern for all data ingestion.
+- **Groundedness**: Every RAG prompt must include the system instruction: "Answer only based on the provided context. If the answer is not in the context, say you do not know."
+- **Code Style**: Functional approach, Google-style docstrings, and modular file structure (e.g., `ingest.py`, `query.py`, `main.py`).
+
+- **Efficiency**: Prioritize list comprehensions and efficient data handling to save CPU cycles.
+- **Async calls**: Use `asyncio` for Ollama API calls to prevent the Streamlit UI from freezing during inference.
+- **Ollama Params**: Set `num_thread` in the Ollama request to match the Zenbook's core count (usually 4 or 8) to optimize CPU usage.
+- **Logging**: Implement a progress bar in Streamlit for data ingestion so the user knows the system hasn't crashed.
+
+# 8GB RAM Optimization Rules
+- Use `llama3.2:3b` as the default model in all configuration files.
+- Implement a `max_retries=3` logic for Ollama connections.
+- Ensure the Vector Store uses a persistent disk path to avoid re-indexing.
+- Optimize for CPU: Avoid any code that assumes CUDA or GPU availability.
+- Keep the Streamlit UI minimal; avoid heavy animations or large image assets.

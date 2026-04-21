@@ -1,0 +1,30 @@
+[tool.poetry]
+name = "assist"
+version = "0.1.0"
+description = "A local hybrid RAG system using Ollama and CrewAI."
+authors = ["vale"]
+license = "MIT"
+readme = "README.md"
+packages = [
+    { include = "database", from = "src" },
+    { include = "tools", from = "src" },
+]
+
+[tool.poetry.dependencies]
+python = ">=3.10,<=3.13"
+agentops = "^0.3.12"
+crewai = "^0.63.6"
+crewai-tools = "0.12.1"
+python-dotenv = "1.0.1"
+# crewai-tools pins chromadb <0.5; use LlamaIndex Chroma 0.2.x which supports that range.
+chromadb = ">=0.4.22,<0.5"
+llama-index-core = "^0.11.0"
+llama-index-vector-stores-chroma = ">=0.2.2,<0.3.0"
+llama-index-embeddings-ollama = "^0.3.0"
+
+[tool.poetry.scripts]
+vector-store-smoke = "database.smoke_test:main"
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"

@@ -1,0 +1,210 @@
+"""ChromaDB + LlamaIndex vector store for disk-backed hybrid RAG (8GB-class hosts)."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from collections.abc import Sequence
+from pathlib import Path
+from uuid import uuid4
+
+import chromadb
+from chromadb.api.models.Collection import Collection
+from llama_index.core import VectorStoreIndex
+from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.vector_stores.chroma import ChromaVectorStore
+
+from .schema import CompanyKnowledgeMetadata
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_COLLECTION = "company_knowledge"
+DEFAULT_PERSIST_PATH = "./chroma_db"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
+DEFAULT_TOP_K = 3
+# Smaller batches reduce peak RSS on 8GB machines during embed + add.
+DEFAULT_INGESTION_BATCH_SIZE = 16
+DEFAULT_EMBED_BATCH_SIZE = 8
+
+
+def reset_persistent_chroma(
+    persist_path: str | Path = DEFAULT_PERSIST_PATH,
+    collection_name: str = DEFAULT_COLLECTION,
+    *,
+    wipe_files: bool = False,
+) -> None:
+    """Remove the Chroma collection or wipe the on-disk store after schema changes.
+
+    If embeddings dimension or metadata layout is incompatible with an existing
+    index, call this before re-ingesting. By default the named collection is
+    deleted while leaving other collections intact. Set ``wipe_files=True`` to
+    remove the entire persist directory (stronger reset).
+
+    Args:
+        persist_path: Path passed to :class:`chromadb.PersistentClient`.
+        collection_name: Collection to drop when ``wipe_files`` is false.
+        wipe_files: When true, delete the persist directory tree after the client
+            releases file handles.
+
+    Raises:
+        OSError: If the directory cannot be removed when ``wipe_files`` is true.
+    """
+    path = Path(persist_path)
+    if wipe_files:
+        if path.exists():
+            shutil.rmtree(path)
+            logger.info("Removed Chroma persist directory at %s", path)
+        return
+
+    client = chromadb.PersistentClient(path=str(path))
+    try:
+        client.delete_collection(name=collection_name)
+        logger.info("Deleted Chroma collection %r at %s", collection_name, path)
+    except Exception:
+        logger.exception(
+            "Could not delete collection %r (it may not exist).",
+            collection_name,
+        )
+
+
+class CompanyKnowledgeVectorStore:
+    """Disk-persistent Chroma collection with Ollama embeddings and batched ingest.
+
+    Uses :class:`chromadb.PersistentClient` so vectors survive process restarts.
+    Embeddings are produced by Ollama (``nomic-embed-text``) and written through
+    LlamaIndex's :class:`~llama_index.vector_stores.chroma.ChromaVectorStore`,
+    keeping memory bounded via small batch sizes suitable for ~8GB RAM hosts
+    (see project hardware notes).
+
+    Attributes:
+        client: Underlying Chroma persistent client.
+        collection: Chroma ``Collection`` for ``company_knowledge``.
+        embed_model: LlamaIndex Ollama embedding adapter.
+        vector_store: Chroma-backed vector store.
+        index: Vector index used for retrieval and ingestion.
+    """
+
+    def __init__(
+        self,
+        persist_path: str | Path = DEFAULT_PERSIST_PATH,
+        collection_name: str = DEFAULT_COLLECTION,
+        ollama_base_url: str = DEFAULT_OLLAMA_URL,
+        embedding_model: str = DEFAULT_EMBED_MODEL,
+        default_top_k: int = DEFAULT_TOP_K,
+        ingestion_batch_size: int = DEFAULT_INGESTION_BATCH_SIZE,
+        embed_batch_size: int = DEFAULT_EMBED_BATCH_SIZE,
+    ) -> None:
+        self._persist_path = Path(persist_path)
+        self._collection_name = collection_name
+        self._default_top_k = default_top_k
+        self._ingestion_batch_size = ingestion_batch_size
+
+        self.client = self._init_client()
+        self.collection = self._init_collection()
+        self.embed_model = OllamaEmbedding(
+            model_name=embedding_model,
+            base_url=ollama_base_url,
+            embed_batch_size=embed_batch_size,
+        )
+        self.vector_store = ChromaVectorStore(chroma_collection=self.collection)
+        # StorageContext is built inside ``from_vector_store``; embeddings are
+        # supplied by ``embed_model`` (Ollama ``nomic-embed-text``).
+        self.index = VectorStoreIndex.from_vector_store(
+            self.vector_store,
+            embed_model=self.embed_model,
+        )
+
+    def _init_client(self) -> chromadb.PersistentClient:
+        """Create a persistent Chroma client, logging and re-raising on failure."""
+        try:
+            client = chromadb.PersistentClient(path=str(self._persist_path))
+        except Exception:
+            logger.exception(
+                "Failed to initialize PersistentClient at %s",
+                self._persist_path,
+            )
+            raise
+        return client
+
+    def _init_collection(self) -> Collection:
+        """Return the ``company_knowledge`` collection, logging on failure."""
+        try:
+            # Embeddings are always provided by LlamaIndex + Ollama; avoid loading
+            # Chroma's default embedding model into RAM on constrained laptops.
+            return self.client.get_or_create_collection(
+                name=self._collection_name,
+                embedding_function=None,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to get_or_create collection %r under %s",
+                self._collection_name,
+                self._persist_path,
+            )
+            raise
+
+    def heartbeat(self) -> int | None:
+        """Return Chroma's nanosecond heartbeat timestamp, or ``None`` on error."""
+        try:
+            return int(self.client.heartbeat())
+        except Exception:
+            logger.exception("Chroma heartbeat failed.")
+            return None
+
+    def add_documents(
+        self,
+        documents: Sequence[tuple[str, CompanyKnowledgeMetadata]],
+        *,
+        batch_size: int | None = None,
+    ) -> list[str]:
+        """Embed and upsert documents in bounded batches.
+
+        Args:
+            documents: Pairs of chunk text and validated metadata.
+            batch_size: Override for the default ingestion batch size.
+
+        Returns:
+            Node ids for inserted chunks, in order.
+        """
+        if not documents:
+            return []
+
+        chunk_size = batch_size or self._ingestion_batch_size
+        all_ids: list[str] = []
+
+        for start in range(0, len(documents), chunk_size):
+            batch = documents[start : start + chunk_size]
+            nodes: list[TextNode] = []
+            for text, meta in batch:
+                flat = meta.to_chroma_metadata()
+                nodes.append(
+                    TextNode(
+                        id_=str(uuid4()),
+                        text=text,
+                        metadata=flat,
+                    )
+                )
+            self.index.insert_nodes(nodes)
+            all_ids.extend(n.node_id for n in nodes)
+
+        return all_ids
+
+    def retrieve(
+        self,
+        query: str,
+        top_k: int | None = None,
+    ) -> list[NodeWithScore]:
+        """Semantic search with a conservative default top-``k``.
+
+        Args:
+            query: Natural language query string.
+            top_k: Number of chunks; defaults to ``3`` for lean context windows.
+
+        Returns:
+            Scored nodes from LlamaIndex's vector retriever.
+        """
+        k = self._default_top_k if top_k is None else top_k
+        retriever = self.index.as_retriever(similarity_top_k=k)
+        return retriever.retrieve(query)
