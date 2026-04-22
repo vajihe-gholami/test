@@ -13,8 +13,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from database.constants import DEFAULT_MIN_SIMILARITY, INSUFFICIENT_EVIDENCE_MESSAGE
+from database.paths import default_chroma_persist_path
 from database.schema import CompanyKnowledgeMetadata
-from database.vector_store import CompanyKnowledgeVectorStore
+from database.vector_store import CompanyKnowledgeVectorStore, retrieval_sufficient
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +30,11 @@ def main() -> None:
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
 
+    persist = default_chroma_persist_path()
+    logger.info("Chroma persist path: %s", persist)
+
     store = CompanyKnowledgeVectorStore(
-        persist_path=str(_ASSIST_ROOT / "chroma_db"),
+        persist_path=str(persist),
         ollama_base_url="http://localhost:11434",
     )
 
@@ -46,6 +51,8 @@ def main() -> None:
             CompanyKnowledgeMetadata(
                 source_type="crm",
                 customer_id="cust-1001",
+                record_type="deal",
+                status="won",
                 file_path=str(data_dir / "crm_export.json"),
             ),
         ),
@@ -70,9 +77,25 @@ def main() -> None:
 
     try:
         hits = store.retrieve("What happened with Acme?", top_k=3)
+        filtered = store.retrieve(
+            "What happened with Acme?",
+            top_k=3,
+            metadata_where={"source_type": "crm"},
+        )
     except Exception:
         logger.exception("Query failed.")
         return
+
+    sufficient = retrieval_sufficient(hits, DEFAULT_MIN_SIMILARITY)
+    logger.info(
+        "Groundedness check (any hit >= %.2f): %s",
+        DEFAULT_MIN_SIMILARITY,
+        sufficient,
+    )
+    if not sufficient:
+        logger.info("Guard message: %s", INSUFFICIENT_EVIDENCE_MESSAGE)
+
+    logger.info("Filtered (source_type=crm) hit count: %d", len(filtered))
 
     for i, hit in enumerate(hits, start=1):
         text = hit.node.get_content()[:200].replace("\n", " ")

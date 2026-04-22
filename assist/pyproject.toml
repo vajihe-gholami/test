@@ -8,6 +8,7 @@ readme = "README.md"
 packages = [
     { include = "database", from = "src" },
     { include = "tools", from = "src" },
+    { include = "ingestion", from = "src" },
 ]
 
 [tool.poetry.dependencies]
@@ -21,6 +22,11 @@ chromadb = ">=0.4.22,<0.5"
 llama-index-core = "^0.11.0"
 llama-index-vector-stores-chroma = ">=0.2.2,<0.3.0"
 llama-index-embeddings-ollama = "^0.3.0"
+# TokenTextSplitter (400-token chunks) requires tiktoken; local-only, no cloud calls.
+tiktoken = ">=0.7.0,<0.10.0"
+# Local RAG (`database`, `ingestion`): vectors only via Ollama + Chroma with
+# embedding_function=None. Do not add openai/anthropic/langchain-openai here.
+# CrewAI may still pull transitive cloud SDKs; keep those imports out of vector_store.
 
 [tool.poetry.scripts]
 vector-store-smoke = "database.smoke_test:main"
