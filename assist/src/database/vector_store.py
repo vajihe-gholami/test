@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -236,6 +237,129 @@ class CompanyKnowledgeVectorStore:
             all_ids.extend(n.node_id for n in nodes)
 
         return all_ids
+
+    def keyword_search(
+        self,
+        keyword: str,
+        top_k: int | None = None,
+        metadata_where: dict[str, str | int | float | bool] | None = None,
+    ) -> list[NodeWithScore]:
+        """Full-text keyword search via Chroma ``where_document $contains``.
+
+        Useful for exact entity lookups (names, emails, IDs) that semantic
+        embeddings handle poorly. Results are returned as ``NodeWithScore``
+        with ``score=1.0`` so callers can merge them with vector results.
+
+        Args:
+            keyword: Substring to search for in stored document text.
+            top_k: Maximum results to return.
+            metadata_where: Optional Chroma metadata equality filters.
+
+        Returns:
+            Matched nodes wrapped as ``NodeWithScore`` with score 1.0.
+        """
+        k = self._default_top_k if top_k is None else top_k
+        get_kwargs: dict = {
+            "where_document": {"$contains": keyword},
+            "limit": k,
+            "include": ["documents", "metadatas"],
+        }
+        if metadata_where:
+            get_kwargs["where"] = metadata_where
+        try:
+            results = self.collection.get(**get_kwargs)
+        except Exception:
+            logger.exception("Keyword search failed for %r", keyword)
+            return []
+
+        hits: list[NodeWithScore] = []
+        for doc_id, doc_text, meta in zip(
+            results["ids"],
+            results["documents"],
+            results["metadatas"],
+        ):
+            node = TextNode(id_=doc_id, text=doc_text, metadata=meta or {})
+            hits.append(NodeWithScore(node=node, score=1.0))
+        return hits
+
+    def hybrid_search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        metadata_where: dict[str, str | int | float | bool] | None = None,
+        min_similarity: float | None = None,
+    ) -> list[NodeWithScore]:
+        """Combined vector + keyword search.
+
+        Runs semantic retrieval first. Only when semantic results don't fill
+        all ``top_k`` slots does keyword search run to backfill the remaining
+        positions.
+
+        Args:
+            query: Natural language query string.
+            top_k: Total number of results to return.
+            metadata_where: Optional metadata equality filters.
+            min_similarity: Score floor for vector results.
+
+        Returns:
+            Merged, deduped list of scored nodes (semantic hits first,
+            keyword backfill after).
+        """
+        k = self._default_top_k if top_k is None else top_k
+
+        # 1. Semantic search
+        vector_hits = self.retrieve(
+            query, top_k=k, metadata_where=metadata_where,
+            min_similarity=min_similarity,
+        )
+
+        # 2. If semantic filled all slots, return as-is
+        if len(vector_hits) >= k:
+            return vector_hits
+
+        # 3. Keyword backfill for remaining slots
+        remaining = k - len(vector_hits)
+        clean_query = re.sub(r"[^\w\s]", "", query).strip()
+        words = [w for w in clean_query.split() if len(w) >= 2]
+        _STOP = {
+            "can", "you", "give", "get", "the", "me", "my", "is", "are",
+            "was", "were", "what", "who", "how", "does", "do", "did",
+            "have", "has", "had", "will", "would", "could", "should",
+            "from", "with", "about", "for", "this", "that", "there",
+            "their", "find", "show", "list", "tell", "please",
+        }
+        content_words = [w for w in words if w.lower() not in _STOP]
+
+        keyword_hits: list[NodeWithScore] = []
+        # Try multi-word subphrases first (names like "Hiba Kassem")
+        if len(content_words) >= 2:
+            for i in range(len(content_words) - 1):
+                phrase = f"{content_words[i]} {content_words[i + 1]}"
+                keyword_hits.extend(
+                    self.keyword_search(
+                        phrase, top_k=remaining, metadata_where=metadata_where,
+                    )
+                )
+        # Then individual words
+        for word in content_words:
+            if len(word) >= 3:
+                keyword_hits.extend(
+                    self.keyword_search(
+                        word, top_k=remaining, metadata_where=metadata_where,
+                    )
+                )
+
+        # 4. Merge: semantic first, then keyword backfill (deduped)
+        seen_ids: set[str] = {h.node.node_id for h in vector_hits}
+        merged = list(vector_hits)
+        for hit in keyword_hits:
+            nid = hit.node.node_id
+            if nid not in seen_ids:
+                seen_ids.add(nid)
+                merged.append(hit)
+            if len(merged) >= k:
+                break
+        return merged
 
     def retrieve(
         self,

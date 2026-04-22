@@ -14,14 +14,15 @@ packages = [
 [tool.poetry.dependencies]
 python = ">=3.10,<=3.13"
 agentops = "^0.3.12"
-crewai = "^0.63.6"
-crewai-tools = "0.12.1"
+crewai = ">=0.63.6"
+crewai-tools = ">=0.12.1"
 python-dotenv = "1.0.1"
-# crewai-tools pins chromadb <0.5; use LlamaIndex Chroma 0.2.x which supports that range.
-chromadb = ">=0.4.22,<0.5"
-llama-index-core = "^0.11.0"
-llama-index-vector-stores-chroma = ">=0.2.2,<0.3.0"
-llama-index-embeddings-ollama = "^0.3.0"
+# chromadb >=1.0 drops chroma-hnswlib C++ dep; no MSVC required.
+chromadb = ">=1.0.0"
+llama-index-core = ">=0.12.0"
+llama-index-vector-stores-chroma = ">=0.4.0"
+llama-index-embeddings-ollama = ">=0.4.0"
+ollama = ">=0.4.7"
 # TokenTextSplitter (400-token chunks) requires tiktoken; local-only, no cloud calls.
 tiktoken = ">=0.7.0,<0.10.0"
 # Local RAG (`database`, `ingestion`): vectors only via Ollama + Chroma with
@@ -30,6 +31,7 @@ tiktoken = ">=0.7.0,<0.10.0"
 
 [tool.poetry.scripts]
 vector-store-smoke = "database.smoke_test:main"
+ingest-all = "ingestion.ingest_all:main"
 
 [build-system]
 requires = ["poetry-core>=1.0.0"]
