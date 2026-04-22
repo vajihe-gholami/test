@@ -19,9 +19,16 @@ class CompanyKnowledgeMetadata(BaseModel):
         source_type: Origin of the chunk (for example ``"email"``, ``"doc"``,
             ``"crm"``).
         customer_id: Optional CRM or tenant identifier.
+        record_type: Optional CRM record or entity type (for example ``"deal"``).
+        status: Optional CRM lifecycle or pipeline status.
         timestamp: When the record was ingested or authored; stored as ISO-8601
             in the vector store.
         file_path: Local path or logical URI used for grounded citations.
+
+    Note:
+        Adding or renaming metadata fields changes the Chroma payload shape.
+        Drop or reset the collection (``reset_persistent_chroma``) before
+        re-ingesting when migrating existing on-disk indexes.
     """
 
     source_type: str = Field(
@@ -33,6 +40,14 @@ class CompanyKnowledgeMetadata(BaseModel):
         default=None,
         description="Customer or account identifier when available.",
     )
+    record_type: str | None = Field(
+        default=None,
+        description='CRM record or entity type (for example "deal", "contact").',
+    )
+    status: str | None = Field(
+        default=None,
+        description='CRM status or stage (for example "open", "won").',
+    )
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="UTC timestamp associated with the chunk.",
@@ -43,14 +58,14 @@ class CompanyKnowledgeMetadata(BaseModel):
         min_length=1,
     )
 
-    @field_validator("customer_id", mode="before")
+    @field_validator("customer_id", "record_type", "status", mode="before")
     @classmethod
-    def _coerce_customer_id(cls, value: Any) -> str | None:
-        """Allow numeric CRM ids while keeping Chroma-friendly string storage."""
+    def _coerce_optional_str(cls, value: Any) -> str | None:
+        """Allow numeric CRM fields while keeping Chroma-friendly string storage."""
         if value is None:
             return None
         if isinstance(value, bool):
-            raise TypeError("customer_id must not be a boolean.")
+            raise TypeError("Value must not be a boolean.")
         return str(value)
 
     def to_chroma_metadata(self) -> dict[str, str | int | float | bool]:

@@ -12,15 +12,16 @@ import chromadb
 from chromadb.api.models.Collection import Collection
 from llama_index.core import VectorStoreIndex
 from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.core.vector_stores.types import MetadataFilter, MetadataFilters
 from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
+from .paths import default_chroma_persist_path
 from .schema import CompanyKnowledgeMetadata
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_COLLECTION = "company_knowledge"
-DEFAULT_PERSIST_PATH = "./chroma_db"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
 DEFAULT_TOP_K = 3
@@ -30,7 +31,7 @@ DEFAULT_EMBED_BATCH_SIZE = 8
 
 
 def reset_persistent_chroma(
-    persist_path: str | Path = DEFAULT_PERSIST_PATH,
+    persist_path: str | Path | None = None,
     collection_name: str = DEFAULT_COLLECTION,
     *,
     wipe_files: bool = False,
@@ -43,7 +44,8 @@ def reset_persistent_chroma(
     remove the entire persist directory (stronger reset).
 
     Args:
-        persist_path: Path passed to :class:`chromadb.PersistentClient`.
+        persist_path: Path passed to :class:`chromadb.PersistentClient`. When
+            omitted, uses :func:`default_chroma_persist_path`.
         collection_name: Collection to drop when ``wipe_files`` is false.
         wipe_files: When true, delete the persist directory tree after the client
             releases file handles.
@@ -51,7 +53,7 @@ def reset_persistent_chroma(
     Raises:
         OSError: If the directory cannot be removed when ``wipe_files`` is true.
     """
-    path = Path(persist_path)
+    path = Path(persist_path).expanduser().resolve() if persist_path else default_chroma_persist_path()
     if wipe_files:
         if path.exists():
             shutil.rmtree(path)
@@ -67,6 +69,27 @@ def reset_persistent_chroma(
             "Could not delete collection %r (it may not exist).",
             collection_name,
         )
+
+
+def retrieval_sufficient(
+    hits: Sequence[NodeWithScore],
+    min_similarity: float,
+) -> bool:
+    """Return True if at least one hit meets the similarity floor.
+
+    Scores come from LlamaIndex + Chroma (``exp(-L2_distance)``), so higher is
+    better and values typically fall in ``(0, 1]``.
+
+    Args:
+        hits: Retrieved nodes with optional scores.
+        min_similarity: Minimum acceptable score (e.g. ``0.4`` from project overview).
+
+    Returns:
+        Whether any hit is scored at or above ``min_similarity``.
+    """
+    return any(
+        h.score is not None and float(h.score) >= min_similarity for h in hits
+    )
 
 
 class CompanyKnowledgeVectorStore:
@@ -88,7 +111,7 @@ class CompanyKnowledgeVectorStore:
 
     def __init__(
         self,
-        persist_path: str | Path = DEFAULT_PERSIST_PATH,
+        persist_path: str | Path | None = None,
         collection_name: str = DEFAULT_COLLECTION,
         ollama_base_url: str = DEFAULT_OLLAMA_URL,
         embedding_model: str = DEFAULT_EMBED_MODEL,
@@ -96,7 +119,11 @@ class CompanyKnowledgeVectorStore:
         ingestion_batch_size: int = DEFAULT_INGESTION_BATCH_SIZE,
         embed_batch_size: int = DEFAULT_EMBED_BATCH_SIZE,
     ) -> None:
-        self._persist_path = Path(persist_path)
+        self._persist_path = (
+            Path(persist_path).expanduser().resolve()
+            if persist_path is not None
+            else default_chroma_persist_path()
+        )
         self._collection_name = collection_name
         self._default_top_k = default_top_k
         self._ingestion_batch_size = ingestion_batch_size
@@ -118,6 +145,7 @@ class CompanyKnowledgeVectorStore:
 
     def _init_client(self) -> chromadb.PersistentClient:
         """Create a persistent Chroma client, logging and re-raising on failure."""
+        self._persist_path.mkdir(parents=True, exist_ok=True)
         try:
             client = chromadb.PersistentClient(path=str(self._persist_path))
         except Exception:
@@ -157,35 +185,53 @@ class CompanyKnowledgeVectorStore:
         self,
         documents: Sequence[tuple[str, CompanyKnowledgeMetadata]],
         *,
+        chunk_ids: Sequence[str] | None = None,
         batch_size: int | None = None,
     ) -> list[str]:
         """Embed and upsert documents in bounded batches.
 
         Args:
             documents: Pairs of chunk text and validated metadata.
+            chunk_ids: Optional stable ids (same length as ``documents``). When
+                omitted, random UUIDs are generated per chunk.
             batch_size: Override for the default ingestion batch size.
 
         Returns:
             Node ids for inserted chunks, in order.
+
+        Raises:
+            ValueError: If ``chunk_ids`` length does not match ``documents``.
         """
         if not documents:
             return []
 
+        if chunk_ids is not None and len(chunk_ids) != len(documents):
+            raise ValueError(
+                f"chunk_ids length {len(chunk_ids)} must match documents {len(documents)}"
+            )
+
         chunk_size = batch_size or self._ingestion_batch_size
         all_ids: list[str] = []
+        global_idx = 0
 
         for start in range(0, len(documents), chunk_size):
             batch = documents[start : start + chunk_size]
             nodes: list[TextNode] = []
             for text, meta in batch:
+                cid = (
+                    chunk_ids[global_idx]
+                    if chunk_ids is not None
+                    else str(uuid4())
+                )
                 flat = meta.to_chroma_metadata()
                 nodes.append(
                     TextNode(
-                        id_=str(uuid4()),
+                        id_=cid,
                         text=text,
                         metadata=flat,
                     )
                 )
+                global_idx += 1
             self.index.insert_nodes(nodes)
             all_ids.extend(n.node_id for n in nodes)
 
@@ -195,16 +241,39 @@ class CompanyKnowledgeVectorStore:
         self,
         query: str,
         top_k: int | None = None,
+        metadata_where: dict[str, str | int | float | bool] | None = None,
+        min_similarity: float | None = None,
     ) -> list[NodeWithScore]:
-        """Semantic search with a conservative default top-``k``.
+        """Semantic search with optional Chroma metadata filters and score floor.
 
         Args:
             query: Natural language query string.
             top_k: Number of chunks; defaults to ``3`` for lean context windows.
+            metadata_where: Equality filters on metadata fields (Chroma ``where``
+                document); combined with AND. Values must be Chroma-serializable
+                scalars.
+            min_similarity: When set, drop hits whose score is strictly below this
+                value. Scores follow LlamaIndex + Chroma: ``exp(-L2_distance)``,
+                so higher is better (see project overview ~0.4 groundedness).
 
         Returns:
-            Scored nodes from LlamaIndex's vector retriever.
+            Scored nodes from LlamaIndex's vector retriever, optionally filtered.
         """
         k = self._default_top_k if top_k is None else top_k
-        retriever = self.index.as_retriever(similarity_top_k=k)
-        return retriever.retrieve(query)
+        filters: MetadataFilters | None = None
+        if metadata_where:
+            filters = MetadataFilters(
+                filters=[
+                    MetadataFilter(key=str(key), value=value)
+                    for key, value in metadata_where.items()
+                ]
+            )
+        retriever = self.index.as_retriever(similarity_top_k=k, filters=filters)
+        hits = retriever.retrieve(query)
+        if min_similarity is None:
+            return hits
+        return [
+            h
+            for h in hits
+            if h.score is not None and float(h.score) >= float(min_similarity)
+        ]
