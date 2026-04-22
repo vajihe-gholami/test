@@ -1,0 +1,45 @@
+---
+description: Project directory layout, important paths, and what to edit vs. ignore
+alwaysApply: true
+---
+
+# Project layout (Cursor test / Local Hybrid RAG)
+
+Use this as the map of the repository. **Application code and config live under `assist/`.** Do not treat `venv/` as source.
+
+## Top level
+
+| Path | Role |
+|------|------|
+| `.cursor/rules/` | Cursor rules: `cursor-rules.mdc` (RAG/Ollama/LlamaIndex stack conventions), this file |
+| `Documentation/` | High-level product and phase notes (`project-overview.md`, `implemantation-phases.md`, `lagchain-loader.md`) |
+| `assist/` | **Primary Python app** (CrewAI / AgentStack), Poetry project |
+| `chroma_db/` | **Persistent Chroma** storage (e.g. `chroma.sqlite3`)—vector store on disk; keep path stable per `cursor-rules` |
+| `scripts/` | Reserved/utility scripts (empty at time of writing) |
+| `venv/` | Local virtualenv—**dependencies only**, not edited as project code |
+| `.git/` | Version control (ignore for edits) |
+
+## `assist/` (main package)
+
+- **Config & build**: `pyproject.toml`, `poetry.lock`, `agentstack.json`, `README.md`, `LICENSE.md`, `.gitignore`
+- **Secrets**: `.env` (local; copy from `.env.example`)—never commit secrets
+- **`src/`**:
+  - `main.py` — entry
+  - `crew.py` — crew orchestration
+  - `config/agents.yaml`, `config/tasks.yaml` — agent/task definitions
+  - `database/vector_store.py`, `schema.py`, `smoke_test.py` — DB/vector layer
+  - `tools/` — custom tools (currently `__init__.py` only)
+- **`data/`** — static datasets for ingestion/RAG/CRM (CSV, JSON, TXT). Note: folder is spelled `data/documets/…` (typo preserved in tree).
+
+## Data subsets under `assist/data/` (representative)
+
+- `crm_records/` — `customers.csv`, `leads.csv`
+- `documets/…/documents/` — FAQ, policies, services, proposals (`.txt` bundles)
+- `emails/email_threads.json`
+- `files/proposal_and_feature_docs/...`
+- `sales/` — `sales_notes.csv`, `meeting_notes_15_files/meeting_notes/meeting_note_01.txt`–`15`
+- `tickets/support_tickets_80.csv`
+
+## Conventions (cross-rule)
+
+- Stack expectations (FastAPI, Streamlit, Ollama, LlamaIndex, Pydantic, etc.) are defined in `cursor-rules.mdc`; this file only describes **where** things live.
