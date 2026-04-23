@@ -1,0 +1,26 @@
+research_task:
+  description: >
+    Search the local knowledge base for all information related to: {topic}.
+    Use the Local Knowledge Search tool to find relevant CRM records, emails,
+    support tickets, meeting notes, and documentation. Collect at least 3
+    different relevant results. Include source citations for every piece
+    of information you find.
+  expected_output: >
+    A structured research brief with numbered findings, each containing:
+    the key information discovered, the source file path, and the relevance
+    to the query topic. Minimum 3 findings.
+  agent: researcher
+
+analysis_task:
+  description: >
+    Using the research findings provided, create a comprehensive analysis
+    about: {topic}. Identify patterns, key insights, and actionable
+    recommendations. Every conclusion must reference specific evidence
+    from the research findings.
+  expected_output: >
+    A well-structured analysis report with:
+    1. Executive Summary (2-3 sentences)
+    2. Key Findings (bulleted, with source references)
+    3. Recommendations (actionable items based on evidence)
+    4. Sources section listing all referenced documents
+  agent: analyst
