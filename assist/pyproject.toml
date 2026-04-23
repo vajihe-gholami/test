@@ -23,6 +23,8 @@ llama-index-core = ">=0.12.0"
 llama-index-vector-stores-chroma = ">=0.4.0"
 llama-index-embeddings-ollama = ">=0.4.0"
 ollama = ">=0.4.7"
+fastapi = ">=0.115.0"
+uvicorn = { version = ">=0.30.0", extras = ["standard"] }
 # TokenTextSplitter (400-token chunks) requires tiktoken; local-only, no cloud calls.
 tiktoken = ">=0.7.0,<0.10.0"
 # Local RAG (`database`, `ingestion`): vectors only via Ollama + Chroma with
